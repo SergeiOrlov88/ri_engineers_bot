@@ -56,9 +56,14 @@ curl 127.0.0.1:8020/health
 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test run --rm --build tests
 ```
 
-Доступ инженерам: инженер жмёт /start → админ (из `ADMIN_TELEGRAM_IDS`) пишет боту `/approve <id>`, либо
-на сервере: `curl -X POST -H "X-Admin-Token: $TOKEN" -H 'Content-Type: application/json'
--d '{"status":"active"}' 127.0.0.1:8020/admin/engineers/<telegram_id>/status`.
+Доступ инженерам:
+- `OPEN_ACCESS=true` (сейчас на сервере): любой, кто написал боту, сразу может запрашивать помощь и писать
+  комментарии. Админам (`ADMIN_TELEGRAM_IDS`) приходит уведомление о каждом новом пользователе с командой
+  `/block <id>`; вернуть доступ — `/approve <id>`.
+- `OPEN_ACCESS=false`: инженер жмёт /start → админ пишет боту `/approve <id>`, либо на сервере:
+  `curl -X POST -H "X-Admin-Token: $TOKEN" -H 'Content-Type: application/json'
+  -d '{"status":"active"}' 127.0.0.1:8020/admin/engineers/<telegram_id>/status`.
+- Список пользователей: `curl -H "X-Admin-Token: $TOKEN" 127.0.0.1:8020/admin/engineers`.
 
 ## Деплой на 87.239.110.215
 

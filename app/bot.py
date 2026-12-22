@@ -28,8 +28,31 @@ def _full_name(u) -> str:
     return " ".join(x for x in (u.first_name, u.last_name) if x)
 
 
-async def _active_engineer(s, msg_from, reply) -> service.Engineer | None:
-    eng = await service.get_engineer(s, msg_from.id)
+async def _notify_admins(bot: Bot, text: str) -> None:
+    for admin in get_settings().admin_telegram_ids:
+        try:
+            await bot.send_message(admin, text)
+        except Exception:
+            log.exception("admin notify failed")
+
+
+def _who(u) -> str:
+    return f"{_full_name(u)} @{u.username or '-'} (id {u.id})"
+
+
+async def _register(s, u) -> tuple[service.Engineer, bool]:
+    return await service.register_engineer(s, u.id, u.username, _full_name(u),
+                                           auto_activate=get_settings().open_access)
+
+
+async def _active_engineer(s, msg_from, reply, bot: Bot | None = None) -> service.Engineer | None:
+    if get_settings().open_access:
+        # открытый доступ: регистрируем при первом же действии, /start не обязателен
+        eng, created = await _register(s, msg_from)
+        if created and bot is not None:
+            await _notify_admins(bot, f"Новый пользователь: {_who(msg_from)}\nЗаблокировать: /block {msg_from.id}")
+    else:
+        eng = await service.get_engineer(s, msg_from.id)
     if eng is None or eng.status == "pending":
         await reply("Доступ ещё не подтверждён. Отправьте /start и дождитесь одобрения администратора.")
         return None
@@ -42,22 +65,19 @@ async def _active_engineer(s, msg_from, reply) -> service.Engineer | None:
 @router.message(CommandStart())
 async def cmd_start(m: Message, bot: Bot):
     async with Session.begin() as s:
-        eng, created = await service.register_engineer(s, m.from_user.id, m.from_user.username, _full_name(m.from_user))
+        eng, created = await _register(s, m.from_user)
         status = eng.status
+    if created:
+        if status == "active":
+            await _notify_admins(bot, f"Новый пользователь: {_who(m.from_user)}\nЗаблокировать: /block {m.from_user.id}")
+        else:
+            await _notify_admins(bot, f"Новая заявка на доступ: {_who(m.from_user)}\nОдобрить: /approve {m.from_user.id}")
     if status == "active":
         await m.answer(f"Здравствуйте! {TEXT_ASK_NUMBER}")
-        return
-    if status == "blocked":
+    elif status == "blocked":
         await m.answer("Доступ отключён.")
-        return
-    await m.answer("Заявка на доступ отправлена администратору. Вы получите сообщение после одобрения.")
-    if created:
-        who = f"{_full_name(m.from_user)} @{m.from_user.username or '-'} (id {m.from_user.id})"
-        for admin in get_settings().admin_telegram_ids:
-            try:
-                await bot.send_message(admin, f"Новая заявка на доступ: {who}\nОдобрить: /approve {m.from_user.id}")
-            except Exception:
-                log.exception("admin notify failed")
+    else:
+        await m.answer("Заявка на доступ отправлена администратору. Вы получите сообщение после одобрения.")
 
 
 @router.message(Command("approve", "block"))
@@ -99,10 +119,10 @@ async def cmd_help(m: Message):
 
 
 @router.message(F.text & ~F.text.startswith("/"))
-async def on_text(m: Message):
+async def on_text(m: Message, bot: Bot):
     try:
         async with Session.begin() as s:
-            eng = await _active_engineer(s, m.from_user, m.answer)
+            eng = await _active_engineer(s, m.from_user, m.answer, bot)
             if not eng:
                 return
             res = await service.submit_comment(s, eng, m.text)
@@ -163,7 +183,7 @@ async def main() -> None:
     dp = Dispatcher()
     dp.include_router(router)
     await bot.set_my_commands([
-        BotCommand(command="start", description="Начать / запросить доступ"),
+        BotCommand(command="start", description="Начать"),
         BotCommand(command="cancel", description="Отменить текущий запрос"),
         BotCommand(command="help", description="Справка"),
     ])

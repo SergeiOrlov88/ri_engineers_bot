@@ -33,10 +33,14 @@ async def audit(s: AsyncSession, source: str, kind: str, *, engineer_id=None, sc
 
 # ---------------------------------------------------------------- инженеры
 
-async def register_engineer(s: AsyncSession, telegram_id: int, username: str | None, full_name: str | None) -> tuple[Engineer, bool]:
+async def register_engineer(s: AsyncSession, telegram_id: int, username: str | None, full_name: str | None,
+                            *, auto_activate: bool = False) -> tuple[Engineer, bool]:
+    """auto_activate (открытый доступ): новый инженер сразу active, ожидающий заявки pending тоже
+    активируется; blocked остаётся blocked."""
     stmt = (
         insert(Engineer)
-        .values(telegram_id=telegram_id, username=username, full_name=full_name)
+        .values(telegram_id=telegram_id, username=username, full_name=full_name,
+                status="active" if auto_activate else "pending")
         .on_conflict_do_nothing(index_elements=["telegram_id"])
         .returning(Engineer.id)
     )
@@ -46,7 +50,11 @@ async def register_engineer(s: AsyncSession, telegram_id: int, username: str | N
         eng.username, eng.full_name = username, full_name
         eng.updated_at = func.now()
     if created:
-        await audit(s, "engineer", "registered", engineer_id=eng.id, telegram_id=telegram_id, username=username)
+        await audit(s, "engineer", "registered", engineer_id=eng.id, telegram_id=telegram_id, username=username,
+                    status=eng.status)
+    elif auto_activate and eng.status == "pending":
+        eng.status, eng.updated_at = "active", func.now()
+        await audit(s, "system", "engineer_status", engineer_id=eng.id, old="pending", new="active", actor="open_access")
     return eng, created
 
 

@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     admin_telegram_ids: Annotated[list[int], NoDecode] = []
     admin_api_token: str = ""
+    # true: любой, кто написал боту, сразу получает доступ (без /approve); /block продолжает работать
+    open_access: bool = False
 
     ucs_adapter: str = "mock"
     ucs_lease_ttl_seconds: int = 600

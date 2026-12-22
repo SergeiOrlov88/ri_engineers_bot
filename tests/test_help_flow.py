@@ -208,3 +208,27 @@ async def test_health():
         r = await c.get("/health")
         assert r.status_code == 200 and r.json()["worker"] == "ok"
         assert (await c.get("/admin/engineers")).status_code == 401
+
+
+async def test_open_access_auto_activates_but_keeps_block():
+    async with Session.begin() as s:
+        eng, created = await service.register_engineer(s, 501, "p", "Партнёр", auto_activate=True)
+        assert created and eng.status == "active"
+    # ожидавшая заявка активируется при открытом доступе
+    async with Session.begin() as s:
+        await service.register_engineer(s, 502, "q", "Ожидающий")
+    async with Session.begin() as s:
+        eng, created = await service.register_engineer(s, 502, "q", "Ожидающий", auto_activate=True)
+        assert not created and eng.status == "active"
+    # заблокированный остаётся заблокированным
+    async with Session.begin() as s:
+        await service.set_engineer_status(s, 501, "blocked", actor="test")
+    async with Session.begin() as s:
+        eng, _ = await service.register_engineer(s, 501, "p", "Партнёр", auto_activate=True)
+        assert eng.status == "blocked"
+
+
+async def test_closed_access_stays_pending():
+    async with Session.begin() as s:
+        eng, created = await service.register_engineer(s, 503, "r", "Новый")
+        assert created and eng.status == "pending"
