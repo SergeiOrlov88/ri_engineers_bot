@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.session
+tdlib-data/
+backups/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

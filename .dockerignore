@@ -1,0 +1,8 @@
+.env
+.env.*
+.git
+backups
+tdlib-data
+__pycache__
+.venv
+*.md

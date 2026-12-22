@@ -1,0 +1,15 @@
+# Автотесты: docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm tests
+services:
+  tests:
+    build: { context: ., args: { DEV: "1" } }
+    image: ri-userbot:dev
+    env_file: .env
+    environment:
+      TELEGRAM_BOT_TOKEN: ""
+      UCS_ADAPTER: mock
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/ri_userbot_test
+      UCS_LEASE_TTL_SECONDS: "600"
+    depends_on:
+      db: { condition: service_healthy }
+    command: ["pytest", "-q", "tests"]
+    profiles: [test]
