@@ -18,7 +18,7 @@ from .models import AccountLease, Engineer, HelpRequest, Job
 from .notify import Notifier, make_notifier
 from .service import Notice
 from .ucs import make_adapter
-from .ucs.base import UcsAdapter, UcsError
+from .ucs.base import UcsAdapter, UcsError, UcsUnknownResult
 
 log = logging.getLogger("worker")
 
@@ -31,6 +31,7 @@ TEXT_NO_HELP = ("⚠️ Техническая ошибка: в карточке
 TEXT_HELP_FAILED = ("⚠️ Не удалось запросить помощь по инциденту {inc}: {why}. "
                     "Комментарий в UCS НЕ передан. Сообщите администратору.")
 TEXT_SENT = "✅ Комментарий передан в UCS по инциденту {inc}."
+TEXT_SENT_MOCK = "Имитация выполнена: комментарий по инциденту {inc} в UCS НЕ передан."
 TEXT_SEND_FAILED = "⚠️ Не удалось отправить комментарий по инциденту {inc}."
 TEXT_SEND_UNKNOWN = ("⚠️ Отправка комментария по инциденту {inc} прервана, результат неизвестен. "
                      "Повтор отключён, чтобы не продублировать комментарий. Сообщите администратору.")
@@ -100,7 +101,7 @@ async def _call(coro):
     try:
         return await asyncio.wait_for(coro, UCS_CALL_TIMEOUT)
     except TimeoutError as e:
-        raise UcsError(f"таймаут {UCS_CALL_TIMEOUT} c") from e
+        raise UcsUnknownResult(f"таймаут {UCS_CALL_TIMEOUT} c") from e
 
 
 async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
@@ -138,7 +139,8 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
         else:
             result = {"outcome": "unknown_type"}
     except UcsError as e:
-        result, error = {"outcome": "ucs_error", "retryable": job_type == "send_comment"}, str(e)
+        retryable = job_type == "send_comment" and not isinstance(e, UcsUnknownResult)
+        result, error = {"outcome": "ucs_error", "retryable": retryable}, str(e)
     except Exception as e:  # неожиданная ошибка — не повторяем автоматически
         log.exception("job crashed", extra=extra)
         result, error = {"outcome": "crash", "retryable": False}, f"{type(e).__name__}: {e}"
@@ -189,7 +191,7 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
             if ok:
                 hr.state = "done"
                 await service.release_lease(s, hr.id)
-                notices.append(Notice(tg, TEXT_SENT.format(inc=inc)))
+                notices.append(Notice(tg, (TEXT_SENT_MOCK if ucs.name == "mock" else TEXT_SENT).format(inc=inc)))
             elif out == "dependency_failed":
                 hr.state = "failed"
                 await service.release_lease(s, hr.id)  # инженеру уже сообщили при падении request_help
@@ -234,6 +236,8 @@ async def run(notifier: Notifier | None = None) -> None:
     tick = 0
     try:
         while not stop.is_set():
+            if ucs.fatal_error:
+                raise SystemExit(f"worker остановлен: {ucs.fatal_error}")
             try:
                 worked, notices = await process_one(ucs)
                 await notifier.send_all(notices)

@@ -1,5 +1,5 @@
 """Транспорт до бота UCS. Сценарная логика живёт в app/scenario.py и от транспорта не зависит:
-mock и будущий TDLib реализуют один и тот же интерфейс."""
+mock и TDLib реализуют один и тот же интерфейс."""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
@@ -18,11 +18,16 @@ class UcsMessage:
 
 
 class UcsError(Exception):
-    """Техническая ошибка транспорта (сеть, Telegram, таймаут)."""
+    """Техническая ошибка транспорта (сеть, Telegram, таймаут). Действие гарантированно не выполнено."""
+
+
+class UcsUnknownResult(UcsError):
+    """Действие могло выполниться, подтверждения нет. Повторять нельзя: возможен дубль."""
 
 
 class UcsAdapter(ABC):
     name = "base"
+    fatal_error: str | None = None  # адаптер больше не сможет работать, worker должен завершиться
 
     async def start(self) -> None:  # noqa: B027
         pass
@@ -40,7 +45,8 @@ class UcsAdapter(ABC):
 
     @abstractmethod
     async def click(self, message: UcsMessage, button: Button, *, wait_reply: bool = True) -> UcsMessage | None:
-        """Нажать inline-кнопку; вернуть следующее сообщение бота UCS (или None, если ответа нет / не ждали)."""
+        """Нажать inline-кнопку; вернуть следующее сообщение бота UCS или None.
+        wait_reply=False: ответ не обязателен, адаптер может лишь коротко его подождать."""
 
     @abstractmethod
     async def send_text(self, text: str) -> str:

@@ -42,6 +42,7 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "app.worker"]
+    volumes: [tdlib-data:/srv/tdlib-data]  # сессия = доступ к аккаунту; монтируется только сюда
     stop_grace_period: 30s
 
   bot:
@@ -60,4 +61,5 @@ services:
     entrypoint: ["sh", "/backup-loop.sh"]
 
 volumes:
+  tdlib-data:
   pgdata:

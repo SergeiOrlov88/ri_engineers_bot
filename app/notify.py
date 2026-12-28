@@ -34,7 +34,7 @@ class BotNotifier(Notifier):
 
     async def send(self, n: Notice) -> None:
         try:
-            await self.bot.send_message(n.telegram_id, n.text[:4000], reply_markup=keyboard(n.buttons))
+            await self.bot.send_message(n.telegram_id, get_settings().mark_mode(n.text)[:4000], reply_markup=keyboard(n.buttons))
         except Exception:
             # Результат уже сохранён в БД; недоставленное уведомление не должно ронять worker
             log.exception("notify failed for %s", n.telegram_id)

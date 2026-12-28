@@ -8,6 +8,6 @@ COPY alembic.ini pytest.ini ./
 COPY migrations ./migrations
 COPY app ./app
 COPY tests ./tests
-RUN useradd --system --uid 10001 app
+RUN useradd --system --uid 10001 app && install -d -o app -m 700 /srv/tdlib-data
 USER app
 CMD ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]

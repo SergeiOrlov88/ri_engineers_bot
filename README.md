@@ -22,10 +22,12 @@
 
 Доступ к dev-среде заказчика может не появиться. Поэтому проектируем так, чтобы первоначальная проверка проходила на рабочем боте заказчика, но только на выделенном корпоративном аккаунте, с минимальным тестовым сценарием и предварительным согласованием заказчика.
 
-## Статус (22.12.2026)
+## Статус (26.12.2026)
 
 Серверный каркас MVP развёрнут на 87.239.110.215 (`~/projects/ri-userbot`) с **mock UCS**.
-Бот `@ri_engineers_bot` работает (long polling). Реальный TDLib не подключён — ждём корпоративный аккаунт.
+Бот `@ri_engineers_bot` работает (long polling). TDLib-адаптер написан и проверен
+автотестами на поддельном клиенте, но с настоящим ботом UCS ещё не запускался: ждём `api_id`/`api_hash` и вход
+в сервисный аккаунт. В режиме mock бот помечает сообщения «Тестовый режим».
 
 ## Код
 
@@ -34,7 +36,8 @@
 | `app/bot.py` | наш бот для инженеров (aiogram, polling); только ввод и постановка заданий |
 | `app/worker.py` | выполняет задания по одному от имени сервисного аккаунта; уведомляет инженеров |
 | `app/scenario.py` | шаги «номер → карточка → Запросить Помощь → Unirest → комментарий», не зависят от транспорта |
-| `app/ucs/` | транспорт до UCS: `mock.py` (сейчас), `tdlib.py` (заготовка) |
+| `app/ucs/` | транспорт до UCS: `mock.py` (сейчас), `tdlib.py` + `tdclient.py` (реальный Telegram) |
+| `app/tdlib_login.py` | ручной вход, проверка и отзыв сессии сервисного аккаунта |
 | `app/service.py` | задания с idempotency_key, переходы состояний, аренда диалога UCS, аудит |
 | `app/api.py` | `/health` и admin-эндпоинты (`X-Admin-Token`) |
 | `migrations/` | alembic; схема только через миграции |
@@ -64,6 +67,22 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test r
   `curl -X POST -H "X-Admin-Token: $TOKEN" -H 'Content-Type: application/json'
   -d '{"status":"active"}' 127.0.0.1:8020/admin/engineers/<telegram_id>/status`.
 - Список пользователей: `curl -H "X-Admin-Token: $TOKEN" 127.0.0.1:8020/admin/engineers`.
+
+## Подключение реального UCS
+
+1. В `.env` на сервере заполнить `TDLIB_API_ID` и `TDLIB_API_HASH` (my.telegram.org). `TDLIB_DB_KEY`,
+   `TDLIB_ACCOUNT_ID` и `UCS_BOT_USERNAME` тоже обязательны. Потеря `TDLIB_DB_KEY` = повторный вход.
+2. Остановить worker и войти (номер, код, 2FA вводятся в терминале и не отображаются):
+   `sudo docker compose stop worker`, затем `sudo docker compose run --rm worker python -m app.tdlib_login`.
+   Боту UCS при этом ничего не отправляется; сессия чужого аккаунта сразу отзывается.
+3. В согласованное окно: `OPEN_ACCESS=false`, `UCS_ADAPTER=tdlib`, `sudo docker compose up -d`,
+   один прогон на инциденте `212766`.
+4. По журналу (`jobs.result`) проверить `number_in_card` и `button_data`: привязана ли кнопка UCS к инциденту.
+   Если нет, карточка второго инженера может сменить текущий инцидент у UCS до нажатия «Запросить помощь»
+   первым — тогда до открытия доступа нужно арендовать диалог уже с момента ввода номера.
+
+Откат: `UCS_ADAPTER=mock` и `sudo docker compose up -d`. Отзыв сессии: `python -m app.tdlib_login --logout`
+(так же, при остановленном worker) или «Устройства» в приложении Telegram.
 
 ## Деплой на 87.239.110.215
 

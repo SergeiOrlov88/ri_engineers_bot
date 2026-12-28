@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     ucs_bot_username: str = ""
     tdlib_api_id: int | None = None
     tdlib_api_hash: str = ""
+    tdlib_db_key: str = ""  # ключ шифрования базы сессии
+    tdlib_account_id: int | None = None  # чужую сессию worker не примет
+    tdlib_data_dir: str = "/srv/tdlib-data"
 
     worker_poll_seconds: float = 1.0
     log_level: str = "INFO"
@@ -34,10 +37,14 @@ class Settings(BaseSettings):
             return [v]
         return v
 
-    @field_validator("tdlib_api_id", mode="before")
+    @field_validator("tdlib_api_id", "tdlib_account_id", mode="before")
     @classmethod
     def _empty_none(cls, v):
         return None if v in ("", None) else v
+
+    def mark_mode(self, text: str) -> str:
+        """В режиме mock инженер должен видеть, что в UCS ничего не уходит."""
+        return f"🧪 Тестовый режим, в UCS ничего не передаётся.\n{text}" if self.ucs_adapter == "mock" else text
 
 
 @lru_cache

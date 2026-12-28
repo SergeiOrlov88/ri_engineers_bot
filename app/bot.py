@@ -73,7 +73,7 @@ async def cmd_start(m: Message, bot: Bot):
         else:
             await _notify_admins(bot, f"Новая заявка на доступ: {_who(m.from_user)}\nОдобрить: /approve {m.from_user.id}")
     if status == "active":
-        await m.answer(f"Здравствуйте! {TEXT_ASK_NUMBER}")
+        await m.answer(get_settings().mark_mode(f"Здравствуйте! {TEXT_ASK_NUMBER}"))
     elif status == "blocked":
         await m.answer("Доступ отключён.")
     else:
@@ -97,7 +97,7 @@ async def cmd_approve(m: Message, command: CommandObject, bot: Bot):
     await m.answer(f"Готово: {tg} → {new}")
     if new == "active":
         try:
-            await bot.send_message(tg, f"Доступ подтверждён. {TEXT_ASK_NUMBER}")
+            await bot.send_message(tg, get_settings().mark_mode(f"Доступ подтверждён. {TEXT_ASK_NUMBER}"))
         except Exception:
             log.exception("engineer notify failed")
 
@@ -114,8 +114,9 @@ async def cmd_cancel(m: Message):
 
 @router.message(Command("help"))
 async def cmd_help(m: Message):
-    await m.answer("Отправьте номер инцидента — бот найдёт карточку в UCS и предложит «Запросить помощь».\n"
-                   "/cancel — отменить текущий запрос.")
+    await m.answer(get_settings().mark_mode(
+        "Отправьте номер инцидента — бот найдёт карточку в UCS и предложит «Запросить помощь».\n"
+        "/cancel — отменить текущий запрос."))
 
 
 @router.message(F.text & ~F.text.startswith("/"))
@@ -135,7 +136,7 @@ async def on_text(m: Message, bot: Bot):
         await m.answer(str(e))
         return
     if answer:
-        await m.answer(answer)
+        await m.answer(get_settings().mark_mode(answer))
 
 
 @router.callback_query(F.data.startswith("help:"))
@@ -154,7 +155,7 @@ async def on_help(c: CallbackQuery):
     await c.answer()
     await c.message.edit_reply_markup(reply_markup=None)
     # По ТЗ показываем подсказку сразу, не дожидаясь ответа UCS
-    await c.message.answer(TEXT_ASK_COMMENT)
+    await c.message.answer(get_settings().mark_mode(TEXT_ASK_COMMENT))
 
 
 @router.callback_query(F.data.startswith("retry:"))

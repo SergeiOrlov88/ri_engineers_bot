@@ -8,6 +8,7 @@ from app import service, worker
 from app.db import Session
 from app.models import AccountLease, HelpRequest, Job, WorkflowEvent
 from app.service import UserError
+from app.ucs.base import UcsUnknownResult
 from app.ucs.mock import MockUcsAdapter
 
 _upd = iter(range(1, 10**9))
@@ -62,7 +63,7 @@ async def test_happy_path_and_audit():
     await comment(eng, "Не поднимается линк на порту 3")
     n = await drain(ucs)
     assert await state(hr) == "done"
-    assert n[-1].text.startswith("✅")
+    assert n[-1].text == worker.TEXT_SENT_MOCK.format(inc="INC0012345")  # mock не выдаёт себя за UCS
     assert ucs.sent_texts == ["INC0012345", "Не поднимается линк на порту 3"]
     assert [c[1] for c in ucs.clicks] == ["Запросить Помощь", "Unirest"]  # IRB не нажимается
 
@@ -160,6 +161,21 @@ async def test_send_failure_retry_keeps_lease():
     async with Session() as s:
         job = await s.get(Job, job_id)
     assert job.attempts == 2 and job.status == "failed"
+
+
+async def test_unknown_send_result_is_not_retryable():
+    class Lost(MockUcsAdapter):
+        async def send_text(self, text):
+            raise UcsUnknownResult("нет подтверждения")
+
+    ucs, eng = Lost(), await engineer()
+    hr = await lookup(eng, "INC12")
+    await drain(ucs)
+    await help_(eng, hr)
+    await comment(eng, "x")
+    n = await drain(ucs)
+    assert await state(hr) == "failed"
+    assert n[-1].text == worker.TEXT_SEND_UNKNOWN.format(inc="INC12") and not n[-1].buttons
 
 
 async def test_lease_expiry():
