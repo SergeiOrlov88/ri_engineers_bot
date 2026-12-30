@@ -150,6 +150,12 @@ async def start_help(s: AsyncSession, eng: Engineer, scenario_id: uuid.UUID) -> 
     return hr
 
 
+def engineer_label(eng: Engineer) -> str:
+    """Для UCS все запросы идут от одного аккаунта, поэтому автора указываем в тексте комментария."""
+    name = " ".join((eng.full_name or "").split())
+    return name or (f"@{eng.username}" if eng.username else f"Telegram ID {eng.telegram_id}")
+
+
 async def submit_comment(s: AsyncSession, eng: Engineer, text_: str) -> tuple[HelpRequest, Job] | None:
     """Свободный текст инженера как комментарий. None — сейчас комментарий не ожидается."""
     hr = await open_scenario(s, eng.id)
@@ -167,7 +173,7 @@ async def submit_comment(s: AsyncSession, eng: Engineer, text_: str) -> tuple[He
         raise UserError("Комментарий по этому инциденту уже передаётся.")
     await audit(s, "engineer", "comment_entered", engineer_id=eng.id, scenario_id=hr.id, comment=text_)
     job, _ = await enqueue(s, f"comment:{hr.id}", "send_comment", scenario_id=hr.id, engineer_id=eng.id,
-                           depends_on_id=help_job.id, payload={"comment": text_})
+                           depends_on_id=help_job.id, payload={"comment": f"{text_}\n\nИнженер: {engineer_label(eng)}"})
     await s.refresh(hr)
     return hr, job
 
@@ -223,6 +229,24 @@ async def release_lease(s: AsyncSession, scenario_id) -> None:
     await s.execute(
         AccountLease.__table__.delete().where(AccountLease.account == UCS_ACCOUNT, AccountLease.scenario_id == scenario_id)
     )
+
+
+# Диалог UCS открыт: нажата «Запросить Помощь», подтверждения приёма комментария ещё не было.
+# Хранится в БД, чтобы после рестарта не отправить номер инцидента вместо комментария.
+DIALOG_OPEN = "ucs_dialog_open"
+
+
+async def dialog_open(s: AsyncSession) -> bool:
+    return await s.get(ServiceState, DIALOG_OPEN) is not None
+
+
+async def set_dialog_open(s: AsyncSession, scenario_id) -> None:
+    await s.execute(insert(ServiceState).values(key=DIALOG_OPEN, value={"scenario_id": str(scenario_id)})
+                    .on_conflict_do_nothing(index_elements=["key"]))
+
+
+async def clear_dialog_open(s: AsyncSession) -> None:
+    await s.execute(ServiceState.__table__.delete().where(ServiceState.key == DIALOG_OPEN))
 
 
 async def heartbeat(s: AsyncSession, name: str, **info) -> None:

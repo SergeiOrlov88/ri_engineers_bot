@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import BotCommand, CallbackQuery, Message
 
-from . import service
+from . import inbox, service
 from .config import get_settings
 from .db import Session
 from .logging_setup import setup_logging
@@ -100,6 +100,28 @@ async def cmd_approve(m: Message, command: CommandObject, bot: Bot):
             await bot.send_message(tg, get_settings().mark_mode(f"Доступ подтверждён. {TEXT_ASK_NUMBER}"))
         except Exception:
             log.exception("engineer notify failed")
+
+
+@router.message(Command("assign", "dismiss", "resend"))
+async def cmd_inbox(m: Message, command: CommandObject):
+    """Разбор ответов UCS, которые нельзя было доставить автоматически."""
+    if m.from_user.id not in get_settings().admin_telegram_ids:
+        return
+    args = (command.args or "").split()
+    usage = {"assign": "<№ сообщения> <telegram_id>", "dismiss": "<№ сообщения>", "resend": "<№ уведомления>"}
+    # isascii: isdigit пропускает «²» и другие цифры; 18 знаков заведомо помещаются в bigint
+    if len(args) != (2 if command.command == "assign" else 1) or not all(
+            a.isascii() and a.isdigit() and len(a) <= 18 for a in args):
+        await m.answer(f"Использование: /{command.command} {usage[command.command]}")
+        return
+    action = {"assign": inbox.assign, "dismiss": inbox.dismiss, "resend": inbox.resend}[command.command]
+    try:
+        async with Session.begin() as s:
+            await action(s, *map(int, args), actor=f"tg:{m.from_user.id}")
+    except UserError as e:
+        await m.answer(str(e))
+        return
+    await m.answer("Закрыто." if command.command == "dismiss" else "Поставлено в очередь на отправку.")
 
 
 @router.message(Command("cancel"))

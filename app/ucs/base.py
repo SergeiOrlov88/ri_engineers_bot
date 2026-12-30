@@ -16,6 +16,22 @@ class UcsMessage:
     text: str
     buttons: list[Button] = field(default_factory=list)
 
+    def contains(self, text: str) -> bool:
+        return " ".join(text.split()).casefold() in " ".join(self.text.split()).casefold()
+
+
+@dataclass
+class UcsIncoming(UcsMessage):
+    """Входящее сообщение из истории чата с UCS."""
+    message_id: int = 0
+    date: int = 0
+    content_type: str = "messageText"
+    consumed: bool = False  # уже использовано активным диалогом как ответ на его шаг
+
+    @property
+    def has_buttons(self) -> bool:
+        return bool(self.buttons)
+
 
 class UcsError(Exception):
     """Техническая ошибка транспорта (сеть, Telegram, таймаут). Действие гарантированно не выполнено."""
@@ -28,6 +44,21 @@ class UcsUnknownResult(UcsError):
 class UcsAdapter(ABC):
     name = "base"
     fatal_error: str | None = None  # адаптер больше не сможет работать, worker должен завершиться
+
+    incoming_hint = True  # могли появиться новые сообщения: историю стоит прочитать, не дожидаясь срока
+
+    @property
+    @abstractmethod
+    def chat_key(self) -> str:
+        """Идентификатор чата с UCS: левая часть ref."""
+
+    @abstractmethod
+    async def last_message_id(self) -> int:
+        """id последнего сообщения чата (0 — чат пуст)."""
+
+    @abstractmethod
+    async def fetch_incoming(self, after_id: int) -> list[UcsIncoming]:
+        """Все входящие сообщения с id больше after_id. Неполный результат не возвращать: только исключение."""
 
     async def start(self) -> None:  # noqa: B027
         pass
@@ -44,10 +75,11 @@ class UcsAdapter(ABC):
         """Перечитать сообщение (актуальные кнопки)."""
 
     @abstractmethod
-    async def click(self, message: UcsMessage, button: Button, *, wait_reply: bool = True) -> UcsMessage | None:
-        """Нажать inline-кнопку; вернуть следующее сообщение бота UCS или None.
-        wait_reply=False: ответ не обязателен, адаптер может лишь коротко его подождать."""
+    async def click(self, message: UcsMessage, button: Button, *, expect: str | None = None) -> UcsMessage | None:
+        """Нажать inline-кнопку; вернуть ответ бота UCS (новое сообщение или правку) либо None.
+        expect: текст, которого ждём; если его так и нет, вернуть последний иной ответ."""
 
     @abstractmethod
-    async def send_text(self, text: str) -> str:
-        """Отправить текст в диалог с UCS; вернуть ref отправленного сообщения."""
+    async def send_text(self, text: str, *, expect: str) -> tuple[str, UcsMessage | None]:
+        """Отправить текст; вернуть ref отправленного и ответ бота (см. expect в click).
+        Исключение означает, что текст не отправлен (или UcsUnknownResult); отсутствие ответа — не исключение."""

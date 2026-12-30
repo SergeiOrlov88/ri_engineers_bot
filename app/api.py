@@ -12,7 +12,7 @@ from . import service
 from .config import get_settings
 from .db import Session
 from .logging_setup import setup_logging
-from .models import Engineer, HelpRequest, Job, WorkflowEvent
+from .models import Engineer, HelpRequest, Job, Notification, UcsMessageRow, WorkflowEvent
 
 setup_logging()
 app = FastAPI(title="RI userbot API", docs_url=None, redoc_url=None, openapi_url=None)
@@ -92,3 +92,21 @@ async def events(scenario_id: uuid.UUID):
     async with Session() as s:
         q = select(WorkflowEvent).where(WorkflowEvent.scenario_id == scenario_id).order_by(WorkflowEvent.id)
         return [_row(e) for e in (await s.execute(q)).scalars()]
+
+
+@app.get("/admin/ucs-messages", dependencies=[Depends(admin)])
+async def ucs_messages(status: str | None = None, limit: int = 50):
+    return await _latest(UcsMessageRow, status, limit)
+
+
+@app.get("/admin/notifications", dependencies=[Depends(admin)])
+async def notifications(status: str | None = None, limit: int = 50):
+    return await _latest(Notification, status, limit)
+
+
+async def _latest(model, status: str | None, limit: int) -> list[dict]:
+    q = select(model).order_by(model.id.desc()).limit(min(limit, 500))
+    if status:
+        q = q.where(model.status == status)
+    async with Session() as s:
+        return [_row(x) for x in (await s.execute(q)).scalars()]

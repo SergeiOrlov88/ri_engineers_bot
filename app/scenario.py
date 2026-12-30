@@ -1,8 +1,12 @@
 """Шаги сценария «Запросить помощь» поверх любого UcsAdapter. Возвращают dict-результат для jobs.result."""
-from .ucs.base import Button, UcsAdapter, UcsMessage
+from .ucs.base import Button, UcsAdapter, UcsError, UcsMessage
 
 HELP_BUTTON = "Запросить Помощь"
 UNIREST_BUTTON = "Unirest"
+# Тексты бота UCS, зафиксированы на рабочем прогоне 30.12.2026
+COMMENT_PROMPT = "С чем помочь"
+REQUEST_ACCEPTED = "Отправил запрос"
+CANCEL_COMMAND, CANCELLED = "/cancel", "Действие отменено"
 
 
 def _norm(s: str) -> str:
@@ -47,11 +51,20 @@ async def request_help(ucs: UcsAdapter, card_ref: str) -> dict:
     uni = find_button(menu, UNIREST_BUTTON)
     if uni is None:
         return {"outcome": "no_unirest", "reply": _snapshot(menu)}
-    # Ответ UCS на Unirest не ждём (ТЗ п.7), но если пришёл — сохраним в журнал
-    after = await ucs.click(menu, uni, wait_reply=False)
-    return {"outcome": "ok", "menu": _snapshot(menu), "reply": _snapshot(after)}
+    # Инженер вопрос уже видит; здесь убеждаемся, что UCS действительно готов принять комментарий
+    prompt = await ucs.click(menu, uni, expect=COMMENT_PROMPT)
+    ready = prompt is not None and prompt.contains(COMMENT_PROMPT)
+    return {"outcome": "ok" if ready else "no_comment_prompt", "menu": _snapshot(menu), "reply": _snapshot(prompt)}
 
 
 async def send_comment(ucs: UcsAdapter, comment: str) -> dict:
-    ref = await ucs.send_text(comment)
-    return {"outcome": "ok", "sent_ref": ref}
+    ref, reply = await ucs.send_text(comment, expect=REQUEST_ACCEPTED)
+    accepted = reply is not None and reply.contains(REQUEST_ACCEPTED)
+    return {"outcome": "ok" if accepted else "unconfirmed", "sent_ref": ref, "reply": _snapshot(reply)}
+
+
+async def reset_dialog(ucs: UcsAdapter) -> None:
+    """Вывести UCS из ожидания комментария, иначе следующий номер инцидента уйдёт комментарием в чужую заявку."""
+    _, reply = await ucs.send_text(CANCEL_COMMAND, expect=CANCELLED)
+    if reply is None or not reply.contains(CANCELLED):
+        raise UcsError("бот UCS не подтвердил отмену незавершённого диалога")

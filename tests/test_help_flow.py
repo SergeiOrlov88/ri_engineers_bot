@@ -64,7 +64,7 @@ async def test_happy_path_and_audit():
     n = await drain(ucs)
     assert await state(hr) == "done"
     assert n[-1].text == worker.TEXT_SENT_MOCK.format(inc="INC0012345")  # mock не выдаёт себя за UCS
-    assert ucs.sent_texts == ["INC0012345", "Не поднимается линк на порту 3"]
+    assert ucs.sent_texts == ["INC0012345", "Не поднимается линк на порту 3\n\nИнженер: Иван Инженеров"]
     assert [c[1] for c in ucs.clicks] == ["Запросить Помощь", "Unirest"]  # IRB не нажимается
 
     async with Session() as s:
@@ -104,7 +104,7 @@ async def test_no_unirest_comment_not_sent():
     n = await drain(ucs)
     assert await state(hr) == "failed"
     assert "Unirest" in n[0].text and "НЕ передан" in n[0].text
-    assert "текст" not in ucs.sent_texts
+    assert not any("текст" in t for t in ucs.sent_texts)
     async with Session() as s:
         assert await s.get(AccountLease, "ucs") is None
 
@@ -125,7 +125,8 @@ async def test_idempotency():
         types = (await s.execute(select(Job.type).order_by(Job.id))).scalars().all()
     assert types == ["lookup_incident", "request_help", "send_comment"]
     await drain(ucs)
-    assert ucs.sent_texts.count("раз") == 1 and "два" not in ucs.sent_texts
+    assert sum(t.startswith("раз") for t in ucs.sent_texts) == 1
+    assert not any(t.startswith("два") for t in ucs.sent_texts)
 
 
 async def test_lease_blocks_other_engineers_until_comment():
@@ -141,7 +142,7 @@ async def test_lease_blocks_other_engineers_until_comment():
     await comment(a, "от A")
     await drain(ucs)
     assert await state(hra) == "done" and await state(hrb) == "ready"
-    assert ucs.sent_texts.index("от A") < ucs.sent_texts.index("INC-B")
+    assert [t.split("\n")[0] for t in ucs.sent_texts] == ["INC-A", "от A", "INC-B"]
 
 
 async def test_send_failure_retry_keeps_lease():
@@ -165,7 +166,7 @@ async def test_send_failure_retry_keeps_lease():
 
 async def test_unknown_send_result_is_not_retryable():
     class Lost(MockUcsAdapter):
-        async def send_text(self, text):
+        async def send_text(self, text, *, expect):
             raise UcsUnknownResult("нет подтверждения")
 
     ucs, eng = Lost(), await engineer()
@@ -211,6 +212,87 @@ async def test_cancel():
     async with Session.begin() as s:
         assert (await service.cancel_open(s, eng)).id == hr.id
         assert await s.get(AccountLease, "ucs") is None
+
+
+async def open_dialog(ucs, eng, number):
+    hr = await lookup(eng, number)
+    await drain(ucs)
+    await help_(eng, hr)
+    await drain(ucs)
+    return hr
+
+
+async def cancel(eng):
+    async with Session.begin() as s:
+        return await service.cancel_open(s, eng)
+
+
+async def test_cancel_resets_ucs_dialog_before_next_number():
+    ucs, eng = MockUcsAdapter(), await engineer()
+    await open_dialog(ucs, eng, "INC20")
+    assert await worker.reset_abandoned_dialog(ucs) and "/cancel" not in ucs.sent_texts  # ждём комментарий
+    await cancel(eng)
+    hr = await lookup(eng, "INC21")  # задание взято раньше фонового сброса
+    await drain(ucs)
+    assert await state(hr) == "ready"
+    assert ucs.sent_texts == ["INC20", "/cancel", "INC21"]
+    await worker.reset_abandoned_dialog(ucs)
+    assert ucs.sent_texts.count("/cancel") == 1
+
+
+async def test_background_reset_and_none_after_success():
+    ucs, eng = MockUcsAdapter(), await engineer()
+    await open_dialog(ucs, eng, "INC22")
+    await cancel(eng)
+    await worker.reset_abandoned_dialog(ucs)
+    assert ucs.sent_texts == ["INC22", "/cancel"]
+    await open_dialog(ucs, eng, "INC23")
+    await comment(eng, "x")
+    await drain(ucs)
+    await worker.reset_abandoned_dialog(ucs)
+    assert ucs.sent_texts.count("/cancel") == 1
+
+
+async def test_number_not_sent_if_reset_unconfirmed():
+    class Stuck(MockUcsAdapter):
+        async def send_text(self, text, *, expect):
+            return "mock:1", None
+
+    ucs, eng = Stuck(), await engineer()
+    await open_dialog(ucs, eng, "INC24")
+    await cancel(eng)
+    assert not await worker.reset_abandoned_dialog(ucs)
+    hr = await lookup(eng, "INC25")
+    await drain(ucs)
+    assert await state(hr) == "failed" and "INC25" not in ucs.sent_texts
+
+
+async def test_cancel_before_worker_clicks():
+    ucs, eng = MockUcsAdapter(), await engineer()
+    hr = await lookup(eng, "INC26")
+    await drain(ucs)
+    await help_(eng, hr)
+    await cancel(eng)
+    assert await drain(ucs) == [] and ucs.clicks == []
+    async with Session() as s:
+        assert await s.get(AccountLease, "ucs") is None and not await service.dialog_open(s)
+
+
+@pytest.mark.parametrize("number,text,sent", [
+    ("INC-NOPROMPT", "UCS не запросил комментарий", False),
+    ("INC-NOCONFIRM", "UCS не подтвердил", True),
+])
+async def test_ucs_did_not_confirm(number, text, sent):
+    ucs, eng = MockUcsAdapter(), await engineer()
+    hr = await lookup(eng, number)
+    await drain(ucs)
+    await help_(eng, hr)
+    await comment(eng, "проблема")
+    n = await drain(ucs)
+    assert await state(hr) == "failed" and text in n[0].text and not n[0].buttons
+    assert any("проблема" in t for t in ucs.sent_texts) is sent
+    await worker.reset_abandoned_dialog(ucs)
+    assert ucs.sent_texts[-1] == "/cancel"
 
 
 async def test_health():

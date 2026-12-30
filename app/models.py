@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -99,3 +99,43 @@ class ServiceState(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     updated_at: Mapped[datetime] = _now()
+
+
+class UcsMessageRow(Base):
+    """Сообщение UCS вне активного диалога: поздний ответ специалиста или нераспознанное."""
+
+    __tablename__ = "ucs_messages"
+    __table_args__ = (UniqueConstraint("chat_id", "message_id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    incident_no: Mapped[str | None] = mapped_column(String(64))
+    # matched | unresolved (ждёт администратора) | dismissed
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    scenario_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("help_requests.id"))
+    created_at: Mapped[datetime] = _now()
+
+
+class Notification(Base):
+    """Очередь уведомлений через нашего бота; переживает рестарт."""
+
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    dedupe_key: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # ucs_reply | admin_alert
+    ucs_message_id: Mapped[int | None] = mapped_column(ForeignKey("ucs_messages.id"))
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # queued | sending | sent | failed | unknown (мог дойти, автоповтора нет)
+    status: Mapped[str] = mapped_column(String(16), server_default="queued", nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    next_attempt_at: Mapped[datetime] = _now()
+    bot_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

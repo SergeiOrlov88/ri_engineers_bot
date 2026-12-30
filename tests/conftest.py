@@ -34,7 +34,7 @@ async def clean_db():
     from app.db import Session, engine
 
     async with Session.begin() as s:
-        await s.execute(text("TRUNCATE workflow_events, jobs, help_requests, engineers, account_leases, service_state "
+        await s.execute(text("TRUNCATE notifications, ucs_messages, workflow_events, jobs, help_requests, engineers, account_leases, service_state "
                              "RESTART IDENTITY CASCADE"))
     yield
     await engine.dispose()

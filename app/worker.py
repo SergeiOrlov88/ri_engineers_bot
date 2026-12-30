@@ -10,7 +10,7 @@ import signal
 
 from sqlalchemy import func, select, text
 
-from . import scenario, service
+from . import inbox, scenario, service
 from .config import get_settings
 from .db import Session, engine
 from .logging_setup import setup_logging
@@ -24,17 +24,20 @@ log = logging.getLogger("worker")
 
 ADVISORY_LOCK_ID = 0x52495542  # "RIUB"
 UCS_CALL_TIMEOUT = 90
+INBOX_SWEEP_SECONDS = 60  # страховочное чтение истории, даже если обновлений не было
 
 TEXT_INVALID = "Неверно введён номер заявки. Проверьте номер и попробуйте ещё раз."
 TEXT_NO_HELP = ("⚠️ Техническая ошибка: в карточке инцидента {inc} нет кнопки «Запросить Помощь». "
                 "Комментарий не запрашивается. Сообщите администратору.")
 TEXT_HELP_FAILED = ("⚠️ Не удалось запросить помощь по инциденту {inc}: {why}. "
                     "Комментарий в UCS НЕ передан. Сообщите администратору.")
-TEXT_SENT = "✅ Комментарий передан в UCS по инциденту {inc}."
+TEXT_SENT = "✅ UCS принял запрос помощи по инциденту {inc} и отправил его команде."
 TEXT_SENT_MOCK = "Имитация выполнена: комментарий по инциденту {inc} в UCS НЕ передан."
 TEXT_SEND_FAILED = "⚠️ Не удалось отправить комментарий по инциденту {inc}."
 TEXT_SEND_UNKNOWN = ("⚠️ Отправка комментария по инциденту {inc} прервана, результат неизвестен. "
                      "Повтор отключён, чтобы не продублировать комментарий. Сообщите администратору.")
+TEXT_UNCONFIRMED = ("⚠️ Комментарий по инциденту {inc} отправлен, но UCS не подтвердил приём запроса. "
+                    "Повтор отключён, чтобы не создать дубль. Сообщите администратору.")
 TEXT_EXPIRED = "⌛ Время ожидания комментария по инциденту {inc} истекло. Введите номер инцидента заново."
 TEXT_LOOKUP_FAILED = "⚠️ Не удалось получить карточку инцидента {inc}: техническая ошибка. Попробуйте позже."
 
@@ -104,6 +107,37 @@ async def _call(coro):
         raise UcsUnknownResult(f"таймаут {UCS_CALL_TIMEOUT} c") from e
 
 
+async def _reset_dialog(ucs: UcsAdapter) -> None:
+    await _call(scenario.reset_dialog(ucs))
+    async with Session.begin() as s:
+        await service.clear_dialog_open(s)
+        await service.audit(s, "ucs_out", "dialog_reset")
+
+
+async def reset_abandoned_dialog(ucs: UcsAdapter) -> bool:
+    """Запрос отменён, просрочен или упал — сообщаем об этом UCS. False: не удалось, повторим позже.
+    Пока сброс не подтверждён, process_one не отправит в UCS ни одного номера."""
+    async with Session() as s:
+        if not await service.dialog_open(s) or await s.get(AccountLease, service.UCS_ACCOUNT):
+            return True
+    try:
+        await _reset_dialog(ucs)
+    except UcsError:
+        log.exception("ucs dialog reset failed")
+        return False
+    return True
+
+
+async def receive_late_replies(ucs: UcsAdapter) -> bool:
+    ucs.incoming_hint = False  # до чтения: сообщение, пришедшее во время него, поднимет флаг снова
+    try:
+        await inbox.collect(ucs)
+    except UcsError as e:
+        log.warning("late replies not read: %s", e)
+        return False
+    return True
+
+
 async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
     """Взять и выполнить одно задание. Возвращает (было ли задание, уведомления инженерам)."""
     # --- 1. захват задания (короткая транзакция)
@@ -116,8 +150,14 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
         dep_status = None
         if job.depends_on_id:
             dep_status = (await s.execute(select(Job.status).where(Job.id == job.depends_on_id))).scalar_one()
+        cancelled = False
+        must_reset = job.type != "send_comment" and await service.dialog_open(s)
         if job.type == "request_help":
-            await service.acquire_lease(s, job.scenario_id)
+            state = (await s.execute(select(HelpRequest.state).where(HelpRequest.id == job.scenario_id)
+                                     .with_for_update())).scalar_one()
+            cancelled = state not in ("awaiting_comment", "comment_pending")
+            if not cancelled:
+                await service.acquire_lease(s, job.scenario_id)
         await service.audit(s, "system", "job_started", job_id=job.id, scenario_id=job.scenario_id, type=job.type)
         job_type, payload, scenario_id = job.type, dict(job.payload), job.scenario_id
     extra = {"job_id": job_id, "scenario_id": str(scenario_id)}
@@ -127,7 +167,14 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
     result: dict
     error: str | None = None
     try:
-        if job_type == "lookup_incident":
+        if must_reset and not cancelled:
+            await _reset_dialog(ucs)
+        if job_type == "request_help" and not cancelled:
+            async with Session.begin() as s:  # до нажатия: после сбоя отметка должна остаться
+                await service.set_dialog_open(s, scenario_id)
+        if cancelled:
+            result = {"outcome": "cancelled"}
+        elif job_type == "lookup_incident":
             result = await _call(scenario.lookup_incident(ucs, payload["incident_no"]))
         elif job_type == "request_help":
             result = await _call(scenario.request_help(ucs, payload["card_ref"]))
@@ -181,7 +228,8 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
         elif job_type == "request_help" and hr and not ok:
             # Подсказку «С чем помочь?» инженер уже видел; комментарий не уйдёт — send_comment упадёт по зависимости
             why = {"no_help_button": "кнопка «Запросить Помощь» не найдена",
-                   "no_unirest": "кнопка «Unirest» не найдена"}.get(out, "техническая ошибка")
+                   "no_unirest": "кнопка «Unirest» не найдена",
+                   "no_comment_prompt": "UCS не запросил комментарий"}.get(out, "техническая ошибка")
             if hr.state in ("awaiting_comment", "comment_pending", "comment_failed"):
                 hr.state, hr.error = "failed", error
                 await service.release_lease(s, hr.id)
@@ -190,8 +238,13 @@ async def process_one(ucs: UcsAdapter) -> tuple[bool, list[Notice]]:
         elif job_type == "send_comment" and hr:
             if ok:
                 hr.state = "done"
+                await service.clear_dialog_open(s)
                 await service.release_lease(s, hr.id)
                 notices.append(Notice(tg, (TEXT_SENT_MOCK if ucs.name == "mock" else TEXT_SENT).format(inc=inc)))
+            elif out == "unconfirmed":
+                hr.state, hr.error = "failed", error
+                await service.release_lease(s, hr.id)
+                notices.append(Notice(tg, TEXT_UNCONFIRMED.format(inc=inc)))
             elif out == "dependency_failed":
                 hr.state = "failed"
                 await service.release_lease(s, hr.id)  # инженеру уже сообщили при падении request_help
@@ -233,7 +286,9 @@ async def run(notifier: Notifier | None = None) -> None:
             pass
     log.info("worker started, adapter=%s", ucs.name)
     await notifier.send_all(await recover_interrupted())
+    await inbox.recover_deliveries()
     tick = 0
+    next_reset = next_sweep = 0.0
     try:
         while not stop.is_set():
             if ucs.fatal_error:
@@ -245,6 +300,12 @@ async def run(notifier: Notifier | None = None) -> None:
                     await notifier.send_all(await expire_leases())
                     async with Session.begin() as s:
                         await service.heartbeat(s, "worker", adapter=ucs.name)
+                if not worked and loop.time() >= next_reset and not await reset_abandoned_dialog(ucs):
+                    next_reset = loop.time() + 60
+                if ucs.incoming_hint or loop.time() >= next_sweep:
+                    ok = await receive_late_replies(ucs)
+                    next_sweep = loop.time() + (INBOX_SWEEP_SECONDS if ok else 10)
+                await inbox.deliver_due(notifier.deliver)
                 tick += 1
                 if not worked:
                     try:
