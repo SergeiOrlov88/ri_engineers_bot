@@ -70,19 +70,19 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test r
 
 ## Подключение реального UCS
 
-1. В `.env` на сервере заполнить `TDLIB_API_ID` и `TDLIB_API_HASH` (my.telegram.org). `TDLIB_DB_KEY`,
-   `TDLIB_ACCOUNT_ID` и `UCS_BOT_USERNAME` тоже обязательны. Потеря `TDLIB_DB_KEY` = повторный вход.
-2. Остановить worker и войти (номер, код, 2FA вводятся в терминале и не отображаются):
-   `sudo docker compose stop worker`, затем `sudo docker compose run --rm worker python -m app.tdlib_login`.
-   Боту UCS при этом ничего не отправляется; сессия чужого аккаунта сразу отзывается.
+1. В `.env` должны быть `TDLIB_DB_KEY`, `TDLIB_ACCOUNT_ID` и `UCS_BOT_USERNAME`. Потеря `TDLIB_DB_KEY` = повторный вход.
+2. Из **своего** терминала (не через ИИ-ассистента и не через CI): `ssh -t … 'bash ~/projects/ri-userbot/scripts/tdlib-login.sh'`.
+   Скрипт спросит `api_id`/`api_hash` (my.telegram.org), если их нет в `.env`, затем номер, код и пароль 2FA.
+   Ввод не отображается, журнал контейнера отключён. Боту UCS ничего не отправляется; сессия чужого аккаунта
+   сразу отзывается. Повторный запуск только проверяет сессию.
 3. В согласованное окно: `OPEN_ACCESS=false`, `UCS_ADAPTER=tdlib`, `sudo docker compose up -d`,
    один прогон на инциденте `212766`.
 4. По журналу (`jobs.result`) проверить `number_in_card` и `button_data`: привязана ли кнопка UCS к инциденту.
    Если нет, карточка второго инженера может сменить текущий инцидент у UCS до нажатия «Запросить помощь»
    первым — тогда до открытия доступа нужно арендовать диалог уже с момента ввода номера.
 
-Откат: `UCS_ADAPTER=mock` и `sudo docker compose up -d`. Отзыв сессии: `python -m app.tdlib_login --logout`
-(так же, при остановленном worker) или «Устройства» в приложении Telegram.
+Откат: `UCS_ADAPTER=mock` и `sudo docker compose up -d`. Отзыв сессии: `bash scripts/tdlib-login.sh --logout`
+ или «Устройства» в приложении Telegram.
 
 ## Деплой на 87.239.110.215
 

@@ -42,8 +42,9 @@ def check_settings(s: Settings) -> None:
 
 
 class TdClient:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, native_log: bool = True) -> None:
         self._s = settings
+        self._native_log = native_log
         self._extra = itertools.count(1)
         self._pending: dict[str, asyncio.Future] = {}
         self._handlers: list[Callable[[dict], None]] = []
@@ -64,6 +65,8 @@ class TdClient:
         self._td = tdjson
         self._loop = asyncio.get_running_loop()
         tdjson.td_execute(json.dumps({"@type": "setLogVerbosityLevel", "new_verbosity_level": 1}).encode())
+        if not self._native_log:
+            tdjson.td_execute(json.dumps({"@type": "setLogStream", "log_stream": {"@type": "logStreamEmpty"}}).encode())
         self._id = tdjson.td_create_client_id()
         self._thread = threading.Thread(target=self._receive, name="tdlib-receive", daemon=True)
         self._thread.start()
